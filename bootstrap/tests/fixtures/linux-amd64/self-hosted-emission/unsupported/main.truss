@@ -1,3 +1,9 @@
-function main() -> UInt8 effects { read_stdin } {
-    if read_byte() == 256 { 1 } else { 0 }
+external function input(descriptor: UInt32, output: &mutable Slice<UInt8>) -> UnsignedWord
+    effects { host_io, write(output) } = "read";
+
+function choose_descriptor(value: UInt32) -> UInt32 { value }
+
+function main() -> UInt8 effects { host_io } {
+    let mutable byte: [UInt8; 1] = [0]
+    if input(choose_descriptor(0), &mutable byte) == 1 { 0 } else { 1 }
 }

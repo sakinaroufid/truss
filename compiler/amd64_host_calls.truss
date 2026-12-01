@@ -5,7 +5,7 @@ record Amd64HostSite { slot: UnsignedWord, flags: UnsignedWord }
 enum Amd64OperandSource { UnknownOperand, LoadedOperand, LiteralOperand(UnsignedWord) }
 
 function amd64_operand_effect(operation: UnsignedWord, count: UnsignedWord, output: UnsignedWord) -> CoreStackEffect {
-    if operation == 3 or operation == 4 or operation == 27 {
+    if operation == 3 or operation == 4 or operation == 11 or operation == 27 {
         return CoreStackEffect { input: 0, output: 1 }
     }
     if operation == 5 or operation == 6 or operation == 12 or operation == 26 {
@@ -61,7 +61,7 @@ function amd64_literal_operand(words: &Slice<UnsignedWord>, at: UnsignedWord, he
 }
 
 function amd64_host_record(operation: UnsignedWord) -> Bool {
-    operation == 37 or operation == 12 or operation == 26
+    operation == 37 or operation == 11 or operation == 12 or operation == 26
 }
 
 function amd64_host_descriptor_slot(words: &Slice<UnsignedWord>, at: UnsignedWord,
@@ -81,6 +81,10 @@ function amd64_host_site(words: &Slice<UnsignedWord>, at: UnsignedWord, profile:
     let arguments = words[at + 2]
     let result = words[at + 3]
     let invalid = Amd64HostSite { slot: 0, flags: 0 }
+    if operation == 11 {
+        if binding != 0 or arguments != 0 or result != 0 or profile != 0 { return invalid }
+        return Amd64HostSite { slot: AMD64_HOST_READ, flags: 0 }
+    }
     if operation == 12 or operation == 26 {
         if binding != 0 or arguments != 0 or result != 0 { return invalid }
         if profile != 0 and profile != NATIVE_ELF_SQLITE_TOOL { return invalid }
@@ -163,6 +167,23 @@ function amd64_host_register(slot: UnsignedWord, binding: UnsignedWord, word: Un
 function amd64_emit_host(code: &mutable Slice<UInt8>, out: &mutable Amd64Encoder,
     host: &Amd64HostSite, operation: UnsignedWord, binding: UnsignedWord, arguments: UnsignedWord, result: UnsignedWord,
 ) -> UnsignedWord effects { write(code), read(out), write(out), read(host) } {
+    if operation == 11 {
+        // Read one byte of standard input into a fresh zeroed operand slot.
+        amd64_put(code, out, 2, 49201) // xor eax, eax
+        amd64_put(code, out, 5, AMD64_PUSH_OPERAND)
+        amd64_put(code, out, 3, 15108424) // mov rsi, rsp
+        amd64_put(code, out, 5, 442) // mov edx, 1
+        amd64_put(code, out, 2, 65329) // xor edi, edi
+        let read = out.position
+        amd64_put(code, out, 5, 232) // E8 rel32 only, resolved after thunks are placed.
+        // Any count other than one byte is end of input or a read failure.
+        amd64_put(code, out, 4, 33063752) // cmp rax, 1
+        amd64_put(code, out, 4, 604812815) // movzx ecx, byte [rsp]
+        amd64_put(code, out, 5, 65720) // mov eax, 256
+        amd64_put(code, out, 3, 12665871) // cmove eax, ecx
+        amd64_put(code, out, 4, 604277064) // mov [rsp], rax
+        return read
+    }
     let mutable extent = arguments
     if operation == 12 or operation == 26 {
         // The low byte of the existing aligned operand slot is the buffer.

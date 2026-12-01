@@ -21,7 +21,7 @@ trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
 
 target=x86_64-unknown-linux-gnu
-successful='straight-line control'
+successful='straight-line control read-byte'
 traps='overflow-u8 overflow-u64 overflow-product underflow divide-zero narrow-u8'
 for role in $successful $traps; do
     executable=amd64-core-$role
@@ -89,5 +89,11 @@ docker --context "$context" run --rm --pull never --network none \
                 if [ "$expected" = 42 ]; then test ! -s /tmp/stderr; fi
                 printf "%s amd64 %s exited %s\n" "$stage" "$role" "$expected"
             done
+        done
+        for stage in c0 c2; do
+            result=0
+            printf "\001\002" | env -i PATH=/nonexistent "/fixture/$stage-read-byte-image" || result=$?
+            test "$result" = 45
+            printf "%s amd64 read-byte consumed standard input\n" "$stage"
         done
     ' sh "$successful" "$traps"

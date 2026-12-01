@@ -50,7 +50,7 @@ fn both_compilers_check_amd64_host_thunk_bytes() {
 fn both_compilers_check_amd64_checked_core_emission() {
     let report = amd64_fixture_report("self-hosted-emission");
     for stage in ["c0", "c2"] {
-        for role in ["straight-line", "control", "divide-zero"] {
+        for role in ["straight-line", "control", "read-byte", "divide-zero"] {
             assert!(report.contains(&format!("{stage} amd64 {role} fresh and replay outputs agree")));
         }
     }

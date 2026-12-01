@@ -1,0 +1,9 @@
+function main() -> UInt8 effects { read_stdin } {
+    let mutable sum: UInt8 = 0
+    let mutable byte = read_byte()
+    while byte < 256 {
+        sum = sum + UInt8(byte)
+        byte = read_byte()
+    }
+    42 + sum
+}

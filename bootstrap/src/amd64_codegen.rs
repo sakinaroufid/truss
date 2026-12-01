@@ -1634,6 +1634,24 @@ impl Writer<'_> {
                 self.restore(0x5f); // rdi = source path
                 self.linked_call(CallTarget::Host(Syscall::RenamePath));
             }
+            (Callee::ReadByte, []) => {
+                self.emit(&[
+                    0x48, 0x83, 0xec, 16, // sub rsp, 16
+                    0xc6, 0x04, 0x24, 0, // mov byte [rsp], 0
+                    0x48, 0x89, 0xe6, // mov rsi, rsp
+                    0xba, 1, 0, 0, 0, // mov edx, 1
+                    0x31, 0xff, // xor edi, edi (standard input)
+                ]);
+                self.linked_call(CallTarget::Host(Syscall::Read));
+                // Any count other than one byte is end of input or a read failure.
+                self.emit(&[
+                    0x48, 0x83, 0xf8, 1, // cmp rax, 1
+                    0x0f, 0xb6, 0x0c, 0x24, // movzx ecx, byte [rsp]
+                    0xb8, 0, 1, 0, 0, // mov eax, 256
+                    0x0f, 0x44, 0xc1, // cmove eax, ecx
+                    0x48, 0x83, 0xc4, 16, // add rsp, 16
+                ]);
+            }
             (Callee::WriteByte | Callee::WriteErrorByte, [byte]) => {
                 self.scalar(byte, depth)?;
                 self.emit(&[
