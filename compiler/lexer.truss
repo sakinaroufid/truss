@@ -9,6 +9,9 @@
 
 const FILE_FENCE: UnsignedWord = 263
 
+// Marks a scan that has no source offset to report.
+const LEX_UNLOCATED: UnsignedWord = 18446744073709551615
+
 function identifier_start(byte: UInt8) -> Bool {
     byte >= 'a' and byte <= 'z' or byte >= 'A' and byte <= 'Z' or byte == '_'
 }
@@ -100,7 +103,9 @@ function block_comment_end(input: &Slice<UInt8>, start: UnsignedWord, used: Unsi
     0
 }
 
-function skip_trivia(input: &Slice<UInt8>, start: UnsignedWord, used: UnsignedWord) -> UnsignedWord
+// Return the first position that is not trivia. An unterminated block
+// comment ends the scan at its opening delimiter.
+function trivia_end(input: &Slice<UInt8>, start: UnsignedWord, used: UnsignedWord) -> UnsignedWord
     effects { read(input) }
 {
     let mutable at = start
@@ -112,12 +117,21 @@ function skip_trivia(input: &Slice<UInt8>, start: UnsignedWord, used: UnsignedWo
             at = at + 2
             while at < used and input[at] != '\n' { at = at + 1 }
         } else if used - at >= 2 and input[at] == '/' and input[at + 1] == '*' {
-            at = block_comment_end(input, at, used)
-            if at == 0 { return 18446744073709551615 }
+            let end = block_comment_end(input, at, used)
+            if end == 0 { return at }
+            at = end
         } else {
             return at
         };
     }
+    at
+}
+
+function skip_trivia(input: &Slice<UInt8>, start: UnsignedWord, used: UnsignedWord) -> UnsignedWord
+    effects { read(input) }
+{
+    let at = trivia_end(input, start, used)
+    if used - at >= 2 and input[at] == '/' and input[at + 1] == '*' { return LEX_UNLOCATED }
     at
 }
 
@@ -212,16 +226,34 @@ function save_token(
     true
 }
 
+function lex_fail(failure: &mutable Slice<UnsignedWord>, offset: UnsignedWord) -> UnsignedWord
+    effects { write(failure) }
+{
+    if failure.len != 0 { failure[0] = offset }
+    0
+}
+
 // Return the number of tokens including EOF. Zero indicates malformed input
 // or insufficient token capacity; the caller discards the partial output.
-function lex_sized(
+// A nonempty failure slice receives the offset of malformed input, or
+// LEX_UNLOCATED when the failure has no source position.
+function lex_scan(
     input: &Slice<UInt8>, used: UnsignedWord, tokens: &mutable Slice<UnsignedWord>, counting: Bool,
-) -> UnsignedWord effects { read(input), write(tokens) }
+    failure: &mutable Slice<UnsignedWord>,
+) -> UnsignedWord effects { read(input), write(tokens), write(failure) }
 {
-    if used > input.len or used == 18446744073709551615 or valid_utf8(input, used) == false {
-        return 0
+    if used > input.len or used == LEX_UNLOCATED { return lex_fail(failure, LEX_UNLOCATED) }
+    if valid_utf8(input, used) == false {
+        let mutable invalid: UnsignedWord = 0
+        let mutable width = utf8_width(input, 0, used)
+        while width != 0 {
+            invalid = invalid + width
+            width = utf8_width(input, invalid, used)
+        }
+        return lex_fail(failure, invalid)
     }
     let mutable count: UnsignedWord = 0
+    let mutable after: UnsignedWord = 0
     let mutable at = skip_trivia(input, 0, used)
     while at < used {
         let start = at
@@ -248,15 +280,61 @@ function lex_sized(
                 kind = UnsignedWord(byte)
                 at = start + 1
             } else {
-                return 0
+                return lex_fail(failure, start)
             };
         };
-        if at == 0 or (counting == false and save_token(tokens, count, kind, start, at) == false) { return 0 }
+        if at == 0 { return lex_fail(failure, start) }
+        if counting == false and save_token(tokens, count, kind, start, at) == false {
+            return lex_fail(failure, LEX_UNLOCATED)
+        }
         count = count + 1
+        after = at
         at = skip_trivia(input, at, used)
     }
-    if at != used or (counting == false and save_token(tokens, count, 0, used, used) == false) { return 0 }
+    if at != used { return lex_fail(failure, trivia_end(input, after, used)) }
+    if counting == false and save_token(tokens, count, 0, used, used) == false {
+        return lex_fail(failure, LEX_UNLOCATED)
+    }
     count + 1
+}
+
+function lex_sized(
+    input: &Slice<UInt8>, used: UnsignedWord, tokens: &mutable Slice<UnsignedWord>, counting: Bool,
+) -> UnsignedWord effects { read(input), write(tokens) }
+{
+    let mutable unused: [UnsignedWord; 1] = [0]
+    lex_scan(input, used, tokens, counting, &mutable unused[0..0])
+}
+
+// Return the offset of the first malformed token, or LEX_UNLOCATED when the
+// input lexes or its failure has no source position.
+function lex_failure(input: &Slice<UInt8>, used: UnsignedWord) -> UnsignedWord
+    effects { read(input) }
+{
+    let mutable unused: [UnsignedWord; 1] = [0]
+    let mutable failure: [UnsignedWord; 1] = [LEX_UNLOCATED]
+    lex_scan(input, used, &mutable unused[0..0], true, &mutable failure);
+    failure[0]
+}
+
+// Locate the first malformed token of a source bundle by its bundle offset.
+function lex_bundle_failure(
+    input: &Slice<UInt8>, length: UnsignedWord, file_ends: &Slice<UnsignedWord>, files: UnsignedWord,
+) -> UnsignedWord effects { read(input), read(file_ends) } {
+    if files == 0 or files > file_ends.len or length > input.len or file_ends[files - 1] != length {
+        return LEX_UNLOCATED
+    }
+    let mutable begin: UnsignedWord = 0
+    let mutable file: UnsignedWord = 0
+    while file < files {
+        let end = file_ends[file]
+        if end < begin or end > length { return LEX_UNLOCATED }
+        let offset = lex_failure(&input[begin..end], end - begin)
+        if offset != LEX_UNLOCATED { return begin + offset }
+        begin = end
+        file = file + 1
+    }
+    LEX_UNLOCATED
 }
 
 // Each source file is lexed independently. Its tokens refer to offsets in the

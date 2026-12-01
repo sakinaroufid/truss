@@ -33,7 +33,10 @@ function main() -> UInt8 effects { read_stdin, write_stdout } {
         byte = read_byte()
     }
     let count = lex(&input, used, &mutable tokens)
-    if count == 0 { return 1 }
+    if count == 0 {
+        emit_word(lex_failure(&input, used))
+        return 1
+    }
     let mutable i: UnsignedWord = 0
     while i < count * 3 {
         emit_word(tokens[i]);
@@ -160,22 +163,29 @@ fn emits_token_kinds_and_byte_spans() {
     assert_eq!(tokens(lexer.run(b"/*ok*/")), [[0, 6, 6]]);
 }
 
+const UNLOCATED: u64 = u64::MAX;
+
 #[test]
 fn rejects_malformed_input_and_insufficient_capacity() {
     let lexer = Lexer::build();
-    for invalid in [
-        &b"18446744073709551616"[..],
-        b"42name",
-        b"/* outer /* inner */",
-        b"\"unterminated",
-        b"\"invalid \\q\"",
-        b"\"raw\x01control\"",
-        b"'ab'",
-        b"!",
-        b"// invalid UTF-8: \xED\xA0\x80",
-        b"\"invalid UTF-8: \xF4\x90\x80\x80\"",
-        b"\"Unicode control: \xC2\x85\"",
-        &b"a ".repeat(32),
+    for (invalid, offset) in [
+        (&b"18446744073709551616"[..], 0),
+        (b"42name", 0),
+        (b"/* outer /* inner */", 0),
+        (b"\"unterminated", 0),
+        (b"\"invalid \\q\"", 0),
+        (b"\"raw\x01control\"", 0),
+        (b"'ab'", 0),
+        (b"!", 0),
+        (b"// invalid UTF-8: \xED\xA0\x80", 18),
+        (b"\"invalid UTF-8: \xF4\x90\x80\x80\"", 16),
+        (b"\"Unicode control: \xC2\x85\"", 0),
+        (b"ok /* closed */ 42name", 16),
+        (b"first\n  # second", 8),
+        (b"open /* outer /* inner */", 5),
+        (b"call('ab')", 5),
+        (b"\xC2\xA0\"unterminated", 2),
+        (&b"a ".repeat(32), UNLOCATED),
     ] {
         let output = lexer.run(invalid);
         assert_eq!(
@@ -184,6 +194,10 @@ fn rejects_malformed_input_and_insufficient_capacity() {
             "invalid input {invalid:?} exited {}",
             output.status,
         );
-        assert!(output.stdout.is_empty(), "unexpected partial token stream");
+        assert_eq!(
+            output.stdout,
+            offset.to_le_bytes(),
+            "invalid input {invalid:?} reported the wrong failure offset",
+        );
     }
 }

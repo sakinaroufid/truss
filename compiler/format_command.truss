@@ -55,6 +55,21 @@ function format_error(path: &Slice<UInt8>, message: &Slice<UInt8>) -> Bool
     false
 }
 
+function format_invalid_source(path: &Slice<UInt8>, source: &Slice<UInt8>) -> Bool
+    effects { read(path), read(source), write_stderr }
+{
+    let offset = lex_failure(source, source.len)
+    if offset == LEX_UNLOCATED { return format_error(path, &"malformed source input") }
+    compiler_error_text(&"truss: ")
+    compiler_error_text(&path[0..path.len - 1])
+    compiler_error_text(&": ")
+    compiler_error_line_column(source, offset)
+    compiler_error_text(&": ")
+    compiler_error_message(1)
+    write_error_byte('\n')
+    false
+}
+
 function format_file(path: &Slice<UInt8>, mode: UInt8) -> Bool imports Storage = Memory
     effects { host_io, read(path), write_stderr }
 {
@@ -66,7 +81,7 @@ function format_file(path: &Slice<UInt8>, mode: UInt8) -> Bool imports Storage =
     let formatted = match format_source(&source) {
         Success(value) => value,
         Error(code) => {
-            if code == FORMAT_INVALID_SOURCE { return format_error(path, &"malformed source input") }
+            if code == FORMAT_INVALID_SOURCE { return format_invalid_source(path, &source) }
             return format_error(path, &"could not allocate formatting workspace")
         },
     }

@@ -161,15 +161,40 @@ function package_token_workspace(count: UnsignedWord) -> Result<Storage<Unsigned
     }
 }
 
-function package_tokens_uncached(source: &Slice<UInt8>, ends: &Slice<UnsignedWord>, length: UnsignedWord)
-    -> Result<Storage<UnsignedWord>, UInt8> effects { host_io, read(source), read(ends), write_stderr }
-{
-    let count = lex_bundle_count(source, length, ends, ends.len)
+function package_tokens_counted(
+    source: &Slice<UInt8>, ends: &Slice<UnsignedWord>, length: UnsignedWord, count: UnsignedWord,
+) -> Result<Storage<UnsignedWord>, UInt8> effects { host_io, read(source), read(ends), write_stderr } {
     let mutable tokens = try package_token_workspace(count)
     if lex_bundle(source, length, &mutable tokens, ends, ends.len) == count { return Success(tokens) }
     release_storage(tokens)
     compiler_error_text(&"truss: malformed input or changed token count\n")
     Error(UInt8(3))
+}
+
+function package_tokens_uncached(source: &Slice<UInt8>, ends: &Slice<UnsignedWord>, length: UnsignedWord)
+    -> Result<Storage<UnsignedWord>, UInt8> effects { host_io, read(source), read(ends), write_stderr }
+{
+    package_tokens_counted(source, ends, length, lex_bundle_count(source, length, ends, ends.len))
+}
+
+// Lex the resolved bundle without the session cache. A malformed token is
+// reported at its position in the file that contains it.
+function package_tokens_located(
+    source: &Slice<UInt8>, ends: &Slice<UnsignedWord>, state: &Slice<UnsignedWord>, data: &Slice<UInt8>,
+) -> Result<Storage<UnsignedWord>, UInt8>
+    effects { host_io, read(source), read(ends), read(state), read(data), write_stderr }
+{
+    let length = state[4]
+    let count = lex_bundle_count(source, length, ends, ends.len)
+    if count == 0 {
+        let offset = lex_bundle_failure(source, length, ends, ends.len)
+        if offset != LEX_UNLOCATED {
+            let diagnostic: [UnsignedWord; 6] = [1, offset, 0, 0, 0, 0]
+            package_error_at(source, state, data, &diagnostic)
+            return Error(UInt8(3))
+        }
+    }
+    package_tokens_counted(source, ends, length, count)
 }
 
 // Plan the exact output extent before allocating it. Each row at a package's
@@ -233,20 +258,19 @@ function package_tokens(
 ) -> Result<Storage<UnsignedWord>, UInt8>
     effects { host_io, read(source), read(ends), read(state), read(data), read(cache), write(cache), write_stderr }
 {
-    let length = state[4]
-    if cache.len != PACKAGE_TOKEN_WORKSPACE { return package_tokens_uncached(source, ends, length) }
+    if cache.len != PACKAGE_TOKEN_WORKSPACE { return package_tokens_located(source, ends, state, data) }
     let mutable public: [UnsignedWord; 4] = [0; 4]
-    if package_token_public_key(state, data, &mutable public) == false { return package_tokens_uncached(source, ends, length) }
+    if package_token_public_key(state, data, &mutable public) == false { return package_tokens_located(source, ends, state, data) }
     package_token_set_public_key(cache, &public)
     let mutable plan = match workspace_words(ends.len * PACKAGE_TOKEN_PLAN_WORDS) {
         Success(words) => words,
-        Error(_) => { return package_tokens_uncached(source, ends, length) },
+        Error(_) => { return package_tokens_located(source, ends, state, data) },
     }
     defer release_storage(plan)
     let count = package_token_plan(source, ends, state, data, &cache, &mutable plan)
-    if count == 0 { return package_tokens_uncached(source, ends, length) }
+    if count == 0 { return package_tokens_located(source, ends, state, data) }
     let mutable tokens = try package_token_workspace(count)
-    if package_token_emit(source, ends, length, &plan, cache, &mutable tokens) { return Success(tokens) }
+    if package_token_emit(source, ends, state[4], &plan, cache, &mutable tokens) { return Success(tokens) }
     release_storage(tokens)
     compiler_error_text(&"truss: malformed input or changed token count\n")
     Error(UInt8(3))

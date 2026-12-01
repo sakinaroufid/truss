@@ -68,7 +68,7 @@ fn both_compilers_format_sources() {
         assert_eq!(fs::read(&source).unwrap(), expected);
 
         let error = format(compiler, &fixture.0, &["format", "malformed.truss"]);
-        assert_rejected(&error, &["malformed.truss"]);
+        assert_rejected(&error, &["malformed.truss: 1:28: "]);
         assert_eq!(fs::read(&malformed).unwrap(), invalid);
     }
 
